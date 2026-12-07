@@ -1,0 +1,6 @@
+flask
+pymysql
+cryptography
+requests
+boto3
+waitress
