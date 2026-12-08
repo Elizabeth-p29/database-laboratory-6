@@ -64,7 +64,5 @@ def reset():
         c.close()
     return jsonify(status="ok")
 
-
-if __name__ == "__main__":
-    init_database(DB, DDL)
-    serve(app, host="0.0.0.0", port=int(os.getenv("PORT", "8082")), threads=64)
+init_database(DB, DDL)
+serve(app, host="0.0.0.0", port=int(os.getenv("PORT", "8082")), threads=64)
