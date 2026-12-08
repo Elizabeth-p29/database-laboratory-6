@@ -72,7 +72,7 @@ def state():
         c.commit()
     finally:
         c.close()
-    return jsonify(stock=stock, prepared=participant.count_prepared(DB))
+    return jsonify(stock=stock, prepared=participant.count_prepared(DB), naive=NAIVE)
 
 
 @app.post("/reset")

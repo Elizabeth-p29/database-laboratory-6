@@ -13,7 +13,13 @@ variable "db_password" {
 variable "my_ip_cidr" { type = string } # "1.2.3.4/32" - для SSH
 variable "repo_url" { type = string }   #публічний git-репозиторій з кодом
 variable "key_name" { default = "vockey" }
-variable "mode" { default = "2pc" } #"simple" = рівень 1
+variable "mode" {
+  default = "2pc" #"simple" = рівень 1 (потрібен для сценарію 1.2 з NAIVE=1 на Складі)
+  validation {
+    condition     = contains(["simple", "2pc"], var.mode)
+    error_message = "mode має бути \"simple\" або \"2pc\"."
+  }
+}
 
 data "aws_vpc" "default" { default = true }
 data "aws_subnets" "all" {
@@ -117,7 +123,7 @@ resource "aws_security_group" "rds" {
   }
 }
 
-#RDS (один екземпляр, три бази створюють самі сервіси)
+#RDS (один екземпляр; бази shop/warehouse/bank створює bootstrap під admin)
 resource "aws_db_subnet_group" "db" {
   name       = "lab6-db-subnets"
   subnet_ids = data.aws_subnets.all.ids
@@ -144,9 +150,49 @@ resource "aws_s3_bucket" "b" {
   force_destroy = true # terraform destroy видаляє і чеки
 }
 
+#Секрети: окремі користувачі MySQL для кожного сервісу + токен адміністративних маршрутів Магазину
+resource "random_password" "db_shop" {
+  length  = 24
+  special = false # потрапляє в env-файл
+}
+resource "random_password" "db_warehouse" {
+  length  = 24
+  special = false
+}
+resource "random_password" "db_bank" {
+  length  = 24
+  special = false
+}
+resource "random_password" "db_backup" {
+  length  = 24
+  special = false
+}
+resource "random_password" "admin_token" {
+  length  = 32
+  special = false
+}
+
 #EC2
 locals {
-  db_env = ["DB_HOST=${aws_db_instance.db.address}", "DB_USER=admin", "DB_PASSWORD=${var.db_password}"]
+  db_host = aws_db_instance.db.address
+  #Склад і Банк отримують лише власний обліковий запис; пароль адміністратора RDS є тільки в Магазину
+  #(для одноразового створення користувачів scripts/create_db_users.py, файл видаляється після виконання).
+  shop_db_env      = ["DB_HOST=${local.db_host}", "DB_USER=shop", "DB_PASSWORD=${random_password.db_shop.result}"]
+  warehouse_db_env = ["DB_HOST=${local.db_host}", "DB_USER=warehouse", "DB_PASSWORD=${random_password.db_warehouse.result}"]
+  bank_db_env      = ["DB_HOST=${local.db_host}", "DB_USER=bank", "DB_PASSWORD=${random_password.db_bank.result}"]
+
+  db_bootstrap_env = join("\n", [
+    "DB_HOST=${local.db_host}", "DB_ADMIN_USER=admin", "DB_ADMIN_PASSWORD=${var.db_password}",
+    "DB_PASSWORD_SHOP=${random_password.db_shop.result}",
+    "DB_PASSWORD_WAREHOUSE=${random_password.db_warehouse.result}",
+    "DB_PASSWORD_BANK=${random_password.db_bank.result}",
+    "DB_PASSWORD_BACKUP=${random_password.db_backup.result}",
+  ])
+  #/etc/backup.env - окремий користувач backup лише з правами читання; використовує scripts/backup.sh
+  backup_env = join("\n", [
+    "DB_HOST=${local.db_host}", "BACKUP_DB_USER=backup", "BACKUP_DB_PASSWORD=${random_password.db_backup.result}",
+    "S3_BUCKET=${aws_s3_bucket.b.bucket}",
+  ])
 }
 
 resource "aws_instance" "warehouse" {
@@ -158,8 +204,8 @@ resource "aws_instance" "warehouse" {
   iam_instance_profile   = "LabInstanceProfile"
   tags                   = { Name = "lab6-warehouse" }
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
-    service = "warehouse", repo_url = var.repo_url
-    env_lines = join("\n", concat(local.db_env, ["PORT=8081"]))
+    service   = "warehouse", repo_url = var.repo_url, db_bootstrap_env = "", backup_env = ""
+    env_lines = join("\n", concat(local.warehouse_db_env, ["PORT=8081"]))
   })
 }
 resource "aws_instance" "bank" {
@@ -171,8 +217,8 @@ resource "aws_instance" "bank" {
   iam_instance_profile   = "LabInstanceProfile"
   tags                   = { Name = "lab6-bank" }
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
-    service = "bank", repo_url = var.repo_url
-    env_lines = join("\n", concat(local.db_env, ["PORT=8082"]))
+    service   = "bank", repo_url = var.repo_url, db_bootstrap_env = "", backup_env = ""
+    env_lines = join("\n", concat(local.bank_db_env, ["PORT=8082"]))
   })
 }
 resource "aws_instance" "shop" {
@@ -185,11 +231,12 @@ resource "aws_instance" "shop" {
   associate_public_ip_address = true
   tags                        = { Name = "lab6-shop" }
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
-    service = "shop", repo_url = var.repo_url
-    env_lines = join("\n", concat(local.db_env, [
+    service = "shop", repo_url = var.repo_url, db_bootstrap_env = local.db_bootstrap_env, backup_env = local.backup_env
+    env_lines = join("\n", concat(local.shop_db_env, [
       "PORT=8080", "MODE=${var.mode}", "DECISION_DELAY=0", "S3_BUCKET=${aws_s3_bucket.b.bucket}",
+      "ADMIN_TOKEN=${random_password.admin_token.result}",
       "WAREHOUSE_URL=http://${aws_instance.warehouse.private_ip}:8081",
-      "BANK_URL=http://${aws_instance.bank.private_ip}:8082"]))
+    "BANK_URL=http://${aws_instance.bank.private_ip}:8082"]))
   })
 }
 #Склад і Банк у публічній підмережі отримують публічну IP лише для встановлення пакетів (egress);
@@ -199,3 +246,7 @@ output "shop_url" { value = "http://${aws_instance.shop.public_ip}:8080" }
 output "shop_ip" { value = aws_instance.shop.public_ip }
 output "rds_endpoint" { value = aws_db_instance.db.address }
 output "bucket" { value = aws_s3_bucket.b.bucket }
+output "admin_token" {
+  value     = random_password.admin_token.result
+  sensitive = true # terraform output -raw admin_token
+}

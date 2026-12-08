@@ -1,4 +1,4 @@
-import os, sys, json, time, uuid, logging, threading
+import os, sys, json, time, uuid, logging, threading, hmac, functools
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from concurrent.futures import ThreadPoolExecutor
 import requests
@@ -16,6 +16,8 @@ MODE = os.getenv("MODE", "2pc")
 BUCKET = os.getenv("S3_BUCKET")
 TIMEOUT = float(os.getenv("HTTP_TIMEOUT", "3"))
 PRICES = {"p1": 1000}
+#токен для адміністративних/службових маршрутів (/admin/reset, /state); без нього вони вимкнені (fail-closed)
+ADMIN_TOKEN = os.getenv("ADMIN_TOKEN", "")
 
 DDL = [
     "CREATE TABLE IF NOT EXISTS orders (order_id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(32), product VARCHAR(32), "
@@ -68,6 +70,19 @@ def ensure_schema_compatibility():
         # MySQL 1060 = Duplicate column name; усі інші помилки мають бути помітні.
         if not getattr(e, "args", None) or e.args[0] != 1060:
             raise
+
+
+def admin_required(f):
+    """Захист адміністративних маршрутів заголовком X-Admin-Token (порівняння за сталий час)."""
+    @functools.wraps(f)
+    def wrapper(*args, **kwargs):
+        if not ADMIN_TOKEN:
+            return jsonify(error="admin_disabled"), 503
+        supplied = request.headers.get("X-Admin-Token", "")
+        if not hmac.compare_digest(supplied.encode(), ADMIN_TOKEN.encode()):
+            return jsonify(error="unauthorized"), 401
+        return f(*args, **kwargs)
+    return wrapper
 
 
 def post(url, body=None):
@@ -158,7 +173,7 @@ def finalize_order(oid, decision):
         run("UPDATE orders SET receipt_written=1 WHERE order_id=%s", (oid,))
     except Exception:
         # Не відкочуємо COMMIT; finisher повторить запис чека.
-        log.exception("Receipt upload failed for order %s; will retry")
+        log.exception("Receipt upload failed for order %s; will retry", oid)
 
 
 def deliver(tx_id, decision, wh_ack=0, bank_ack=0):
@@ -180,16 +195,16 @@ def deliver(tx_id, decision, wh_ack=0, bank_ack=0):
 def order_2pc(oid, user, product, qty):
     amount = PRICES[product] * qty
     log.info("tx %s STARTED", oid)
-    with ThreadPoolExecutor(2) as ex:                                               # ФАЗА 1
+    with ThreadPoolExecutor(2) as ex:                                               #ФАЗА 1
         fw = ex.submit(send_prepare, WH, oid, {"product": product, "qty": qty})
         fb = ex.submit(send_prepare, BANK, oid, {"user": user, "amount": amount})
         vw, vb = fw.result(), fb.result()
     log.info("tx %s votes: warehouse=%s bank=%s", oid, vw, vb)
 
-    time.sleep(int(os.getenv("DECISION_DELAY", "0")))                               # вікно для імітації збою
+    time.sleep(int(os.getenv("DECISION_DELAY", "0")))                               #вікно для імітації збою
 
     decision = "COMMIT" if vw.get("vote") == "YES" and vb.get("vote") == "YES" else "ABORT"
-    run("UPDATE tx_log SET state=%s WHERE tx_id=%s AND state='STARTED'", (decision, oid))  # РІШЕННЯ ЗАПИСАНО
+    run("UPDATE tx_log SET state=%s WHERE tx_id=%s AND state='STARTED'", (decision, oid))  #РІШЕННЯ ЗАПИСАНО
     log.info("tx %s DECISION %s", oid, decision)
     finalize_order(oid, decision)
     deliver(oid, decision)                                                          # ФАЗА 2 (перша спроба)
@@ -249,6 +264,7 @@ def get_order(oid):
 
 
 @app.get("/state")
+@admin_required
 def state():
     try:
         w = requests.get(f"{WH}/state", timeout=TIMEOUT).json()
@@ -258,11 +274,14 @@ def state():
     orders = {"CONFIRMED": 0, "FAILED": 0, "PENDING": 0}
     for r in run("SELECT status, COUNT(*) AS n FROM orders GROUP BY status", fetch=True):
         orders[r["status"]] = r["n"]
+    #mode/naive потрібні, щоб loadtest міг попередити про неправильну конфігурацію стенду
     return jsonify(stock=w["stock"], balances=b["balances"], orders=orders,
-                   prepared_tx={"warehouse": w["prepared"], "bank": b["prepared"]})
+                   prepared_tx={"warehouse": w["prepared"], "bank": b["prepared"]},
+                   mode=MODE, naive=w.get("naive", False))
 
 
 @app.post("/admin/reset")
+@admin_required
 def reset():
     try:
         post(f"{WH}/reset"); post(f"{BANK}/reset")
@@ -280,11 +299,12 @@ def reset():
     return jsonify(status="ok")
 
 
-if __name__ == "__main__":
-    init_database(DB, DDL)
-    ensure_schema_compatibility()
-    if MODE == "2pc":
-        recover()
-        threading.Thread(target=finisher, daemon=True).start()
-    log.info("shop started, MODE=%s", MODE)
-    serve(app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")), threads=64)
+init_database(DB, DDL)
+ensure_schema_compatibility()
+if MODE == "2pc":
+    recover()
+    threading.Thread(target=finisher, daemon=True).start()
+if not ADMIN_TOKEN:
+    log.warning("ADMIN_TOKEN is not set: /admin/reset and /state are disabled")
+log.info("shop started, MODE=%s", MODE)
+serve(app, host="0.0.0.0", port=int(os.getenv("PORT", "8080")), threads=64)

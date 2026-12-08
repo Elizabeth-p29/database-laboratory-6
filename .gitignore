@@ -1,0 +1,33 @@
+# секрети
+*.pem
+*.env
+terraform.tfvars
+
+# Terraform: стан містить паролі, провайдери завантажуються через terraform init
+*.tfstate
+*.tfstate.*
+.terraform/
+
+# бінарник Terraform (~132 МБ) - GitHub відхиляє файли понад 100 МБ; ставте Terraform окремо
+Terraformik/terraform.exe
+*.exe
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# архіви проєкту не комітимо
+*.zip
+
+# IDE
+.idea/
+.vscode/
+
+# Terraform plan
+*.tfplan
+tfplan
+
+# Логи
+*.log
