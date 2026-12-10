@@ -145,9 +145,8 @@ resource "aws_db_instance" "db" {
 }
 
 #S3
-resource "aws_s3_bucket" "b" {
-  bucket        = "lab6-shop-${random_id.suffix.hex}"
-  force_destroy = true # terraform destroy видаляє і чеки
+data "aws_s3_bucket" "b" {
+  bucket = local.s3_bucket_name
 }
 
 #Секрети: окремі користувачі MySQL для кожного сервісу + токен адміністративних маршрутів Магазину
@@ -174,7 +173,8 @@ resource "random_password" "admin_token" {
 
 #EC2
 locals {
-  db_host = aws_db_instance.db.address
+  s3_bucket_name = "lab6-shop-${random_id.suffix.hex}"
+  db_host        = aws_db_instance.db.address
   #Склад і Банк отримують лише власний обліковий запис; пароль адміністратора RDS є тільки в Магазину
   #(для одноразового створення користувачів scripts/create_db_users.py, файл видаляється після виконання).
   shop_db_env      = ["DB_HOST=${local.db_host}", "DB_USER=shop", "DB_PASSWORD=${random_password.db_shop.result}"]
@@ -191,7 +191,7 @@ locals {
   #/etc/backup.env - окремий користувач backup лише з правами читання; використовує scripts/backup.sh
   backup_env = join("\n", [
     "DB_HOST=${local.db_host}", "BACKUP_DB_USER=backup", "BACKUP_DB_PASSWORD=${random_password.db_backup.result}",
-    "S3_BUCKET=${aws_s3_bucket.b.bucket}",
+    "S3_BUCKET=${local.s3_bucket_name}",
   ])
 }
 
@@ -222,6 +222,7 @@ resource "aws_instance" "bank" {
   })
 }
 resource "aws_instance" "shop" {
+  depends_on                  = [data.aws_s3_bucket.b]
   ami                         = data.aws_ami.al2023.id
   instance_type               = "t3.micro"
   subnet_id                   = data.aws_subnets.az_a.ids[0]
@@ -233,7 +234,7 @@ resource "aws_instance" "shop" {
   user_data = templatefile("${path.module}/user_data.sh.tpl", {
     service = "shop", repo_url = var.repo_url, db_bootstrap_env = local.db_bootstrap_env, backup_env = local.backup_env
     env_lines = join("\n", concat(local.shop_db_env, [
-      "PORT=8080", "MODE=${var.mode}", "DECISION_DELAY=0", "S3_BUCKET=${aws_s3_bucket.b.bucket}",
+      "PORT=8080", "MODE=${var.mode}", "DECISION_DELAY=0", "S3_BUCKET=${local.s3_bucket_name}",
       "ADMIN_TOKEN=${random_password.admin_token.result}",
       "WAREHOUSE_URL=http://${aws_instance.warehouse.private_ip}:8081",
     "BANK_URL=http://${aws_instance.bank.private_ip}:8082"]))
@@ -245,7 +246,7 @@ resource "aws_instance" "shop" {
 output "shop_url" { value = "http://${aws_instance.shop.public_ip}:8080" }
 output "shop_ip" { value = aws_instance.shop.public_ip }
 output "rds_endpoint" { value = aws_db_instance.db.address }
-output "bucket" { value = aws_s3_bucket.b.bucket }
+output "bucket" { value = data.aws_s3_bucket.b.bucket }
 output "admin_token" {
   value     = random_password.admin_token.result
   sensitive = true # terraform output -raw admin_token
