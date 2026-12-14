@@ -1,3 +1,4 @@
+#провайдер
 terraform {
   required_providers {
     aws    = { source = "hashicorp/aws", version = "~> 5.0" }
@@ -6,12 +7,15 @@ terraform {
 }
 provider "aws" { region = "us-east-1" }
 
+#змінні
 variable "db_password" {
   type      = string
-  sensitive = true #TF_VAR_db_password; лише букви і цифри (потрапляє в env-файл)
+  sensitive = true #TF_VAR_db_password; лише букви і цифри
 }
-variable "my_ip_cidr" { type = string } # "1.2.3.4/32" - для SSH
+variable "my_ip_cidr" { type = string } #"1.2.3.4/32" - для SSH
 variable "repo_url" { type = string }   #публічний git-репозиторій з кодом
+
+
 variable "key_name" { default = "vockey" }
 variable "mode" {
   default = "2pc" #"simple" = рівень 1 (потрібен для сценарію 1.2 з NAIVE=1 на Складі)
@@ -21,7 +25,10 @@ variable "mode" {
   }
 }
 
+#тут Terraform знаходить стандартну VPC
 data "aws_vpc" "default" { default = true }
+
+#його підмережі
 data "aws_subnets" "all" {
   filter {
     name   = "vpc-id"
@@ -38,6 +45,8 @@ data "aws_subnets" "az_a" { #t3.micro доступний не в усіх AZ - �
     values = ["us-east-1a"]
   }
 }
+
+#шаблон
 data "aws_ami" "al2023" {
   most_recent = true
   owners      = ["amazon"]
@@ -47,11 +56,14 @@ data "aws_ami" "al2023" {
   }
 }
 
+#суфікс
 resource "random_id" "suffix" { byte_length = 4 }
 
-#Security groups
+#security groups
 resource "aws_security_group" "shop" {
   name = "lab6-shop"
+
+  #приймає підключення на порт 8080 тільки від EC2, яка має вхідний трафік з інтернету
   ingress {
     from_port   = 8080
     to_port     = 8080
@@ -64,6 +76,7 @@ resource "aws_security_group" "shop" {
     protocol    = "tcp"
     cidr_blocks = [var.my_ip_cidr]
   }
+  #дозволяє вихідний трафік на всі порти та адреси
   egress {
     from_port   = 0
     to_port     = 0
@@ -71,6 +84,7 @@ resource "aws_security_group" "shop" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 }
+
 resource "aws_security_group" "warehouse" {
   name = "lab6-warehouse"
   ingress {
@@ -92,6 +106,7 @@ resource "aws_security_group" "warehouse" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 }
+
 resource "aws_security_group" "bank" {
   name = "lab6-bank"
   ingress {
@@ -113,6 +128,7 @@ resource "aws_security_group" "bank" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 }
+
 resource "aws_security_group" "rds" {
   name = "lab6-rds"
   ingress {
@@ -128,6 +144,7 @@ resource "aws_db_subnet_group" "db" {
   name       = "lab6-db-subnets"
   subnet_ids = data.aws_subnets.all.ids
 }
+
 resource "aws_db_instance" "db" {
   identifier              = "lab6-db"
   engine                  = "mysql"
@@ -144,15 +161,10 @@ resource "aws_db_instance" "db" {
   backup_retention_period = 0
 }
 
-#S3
-data "aws_s3_bucket" "b" {
-  bucket = local.s3_bucket_name
-}
-
-#Секрети: окремі користувачі MySQL для кожного сервісу + токен адміністративних маршрутів Магазину
+#секрети: окремі користувачі MySQL для кожного сервісу + токен адміністративних маршрутів Магазину
 resource "random_password" "db_shop" {
   length  = 24
-  special = false # потрапляє в env-файл
+  special = false
 }
 resource "random_password" "db_warehouse" {
   length  = 24
@@ -175,8 +187,7 @@ resource "random_password" "admin_token" {
 locals {
   s3_bucket_name = "lab6-shop-${random_id.suffix.hex}"
   db_host        = aws_db_instance.db.address
-  #Склад і Банк отримують лише власний обліковий запис; пароль адміністратора RDS є тільки в Магазину
-  #(для одноразового створення користувачів scripts/create_db_users.py, файл видаляється після виконання).
+
   shop_db_env      = ["DB_HOST=${local.db_host}", "DB_USER=shop", "DB_PASSWORD=${random_password.db_shop.result}"]
   warehouse_db_env = ["DB_HOST=${local.db_host}", "DB_USER=warehouse", "DB_PASSWORD=${random_password.db_warehouse.result}"]
   bank_db_env      = ["DB_HOST=${local.db_host}", "DB_USER=bank", "DB_PASSWORD=${random_password.db_bank.result}"]
@@ -188,15 +199,17 @@ locals {
     "DB_PASSWORD_BANK=${random_password.db_bank.result}",
     "DB_PASSWORD_BACKUP=${random_password.db_backup.result}",
   ])
-  #/etc/backup.env - окремий користувач backup лише з правами читання; використовує scripts/backup.sh
+
   backup_env = join("\n", [
     "DB_HOST=${local.db_host}", "BACKUP_DB_USER=backup", "BACKUP_DB_PASSWORD=${random_password.db_backup.result}",
     "S3_BUCKET=${local.s3_bucket_name}",
   ])
 }
 
+#створює окремий віртуальний сервер
 resource "aws_instance" "warehouse" {
-  ami                    = data.aws_ami.al2023.id
+  ami = data.aws_ami.al2023.id
+  #тип EC2
   instance_type          = "t3.micro"
   subnet_id              = data.aws_subnets.az_a.ids[0]
   vpc_security_group_ids = [aws_security_group.warehouse.id]
@@ -208,6 +221,7 @@ resource "aws_instance" "warehouse" {
     env_lines = join("\n", concat(local.warehouse_db_env, ["PORT=8081"]))
   })
 }
+
 resource "aws_instance" "bank" {
   ami                    = data.aws_ami.al2023.id
   instance_type          = "t3.micro"
@@ -221,8 +235,8 @@ resource "aws_instance" "bank" {
     env_lines = join("\n", concat(local.bank_db_env, ["PORT=8082"]))
   })
 }
+
 resource "aws_instance" "shop" {
-  depends_on                  = [data.aws_s3_bucket.b]
   ami                         = data.aws_ami.al2023.id
   instance_type               = "t3.micro"
   subnet_id                   = data.aws_subnets.az_a.ids[0]
@@ -240,13 +254,11 @@ resource "aws_instance" "shop" {
     "BANK_URL=http://${aws_instance.bank.private_ip}:8082"]))
   })
 }
-#Склад і Банк у публічній підмережі отримують публічну IP лише для встановлення пакетів (egress);
-#Вхідний трафік на них дозволений тільки від SG Магазину + SSH з вашої IP.
 
 output "shop_url" { value = "http://${aws_instance.shop.public_ip}:8080" }
 output "shop_ip" { value = aws_instance.shop.public_ip }
 output "rds_endpoint" { value = aws_db_instance.db.address }
-output "bucket" { value = data.aws_s3_bucket.b.bucket }
+output "bucket" { value = local.s3_bucket_name }
 output "admin_token" {
   value     = random_password.admin_token.result
   sensitive = true # terraform output -raw admin_token

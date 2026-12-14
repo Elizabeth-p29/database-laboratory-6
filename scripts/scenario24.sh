@@ -87,6 +87,11 @@ echo "TX: $TX"
 echo "WAREHOUSE BEFORE BANK FAILURE: $W"
 echo "BANK BEFORE FAILURE: $B"
 
+if [ -z "$TX" ]; then
+    echo "ERROR: Transaction did not reach PREPARED on both services."
+    echo "Bank will NOT be stopped."
+    exit 1
+fi
 
 echo
 echo "STOPPING BANK..."
@@ -125,10 +130,10 @@ for i in $(seq 1 90); do
 done
 
 if [ "$COMMIT_FOUND" -ne 1 ]; then
-    echo "ERROR: COMMIT или подтверждение Warehouse не получены."
+    echo "ERROR: COMMIT або підтвердження Warehouse не отримані."
     echo "TX_LOG STATE: $TX_STATE"
     echo "WAREHOUSE: $W"
-    echo "Bank останется остановленным."
+    echo "Bank залишиться призупиненним."
     exit 1
 fi
 

@@ -13,12 +13,12 @@ DDL = ["CREATE TABLE IF NOT EXISTS stock (product VARCHAR(32) PRIMARY KEY, qty I
 
 app = Flask(__name__)
 
-
-def take(cur, p):  #АТОМАРНО: перевірка і зміна одним UPDATE
+#резервація товару
+def take(cur, p):
     cur.execute("UPDATE stock SET qty=qty-%s WHERE product=%s AND qty>=%s", (p["qty"], p["product"], p["qty"]))
     return cur.rowcount == 1, "out_of_stock"
 
-
+#повернення товару
 def give(cur, p):
     cur.execute("UPDATE stock SET qty=qty+%s WHERE product=%s", (p["qty"], p["product"]))
 
@@ -33,7 +33,7 @@ def reserve():
     c = conn(DB)
     try:
         with c.cursor() as cur:
-            if NAIVE:  # check-then-act: між SELECT і UPDATE встигають інші покупці
+            if NAIVE:  #check-then-act: між SELECT і UPDATE встигають інші покупці
                 cur.execute("SELECT qty FROM stock WHERE product=%s", (p,))
                 row = cur.fetchone()
                 if not row or row["qty"] < q:
@@ -48,7 +48,7 @@ def reserve():
     finally:
         c.close()
 
-
+#повернення товару
 @app.post("/release")
 def release():
     d = request.get_json()

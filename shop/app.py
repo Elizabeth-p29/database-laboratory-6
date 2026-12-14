@@ -9,6 +9,7 @@ from common.db import conn, init_database
 logging.basicConfig(level=logging.INFO, format="%(asctime)s shop %(message)s")
 log = logging.getLogger("shop")
 
+#основні налаштування
 DB = "shop"
 WH = os.environ["WAREHOUSE_URL"]
 BANK = os.environ["BANK_URL"]
@@ -23,13 +24,14 @@ DDL = [
     "CREATE TABLE IF NOT EXISTS orders (order_id VARCHAR(64) PRIMARY KEY, user_id VARCHAR(32), product VARCHAR(32), "
     "qty INT, status VARCHAR(16), receipt_written TINYINT NOT NULL DEFAULT 0, "
     "created TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
+
     "CREATE TABLE IF NOT EXISTS tx_log (tx_id VARCHAR(64) PRIMARY KEY, state VARCHAR(16) NOT NULL, "
     "wh_ack TINYINT DEFAULT 0, bank_ack TINYINT DEFAULT 0, created TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
 ]
 app = Flask(__name__)
 _s3 = None
 
-
+#допоміжна функція
 def run(sql, args=(), fetch=False):
     c = conn(DB)
     try:
@@ -41,7 +43,7 @@ def run(sql, args=(), fetch=False):
     finally:
         c.close()
 
-
+#замовлення зі статусом
 def create_order_record(oid, user, product, qty, with_tx=False):
     """Створює замовлення і, для 2PC, STARTED у tx_log однією транзакцією БД."""
     c = conn(DB)
@@ -60,7 +62,6 @@ def create_order_record(oid, user, product, qty, with_tx=False):
     finally:
         c.close()
 
-
 def ensure_schema_compatibility():
     """Міграція для БД, створених попередньою версією скрипту."""
     try:
@@ -71,7 +72,7 @@ def ensure_schema_compatibility():
         if not getattr(e, "args", None) or e.args[0] != 1060:
             raise
 
-
+#захист адмінських маршрутів
 def admin_required(f):
     """Захист адміністративних маршрутів заголовком X-Admin-Token (порівняння за сталий час)."""
     @functools.wraps(f)
@@ -84,7 +85,7 @@ def admin_required(f):
         return f(*args, **kwargs)
     return wrapper
 
-
+#універсальна функція для надсилання POST-запитів до інших сервісів
 def post(url, body=None):
     r = requests.post(url, json=body, timeout=TIMEOUT)
     r.raise_for_status()
@@ -132,7 +133,7 @@ def order_simple(oid, user, product, qty):
     finalize_order(oid, "COMMIT")
     return jsonify(order_id=oid, status="CONFIRMED"), 201
 
-
+#повертає на склад
 def _release(product, qty):
     try:
         post(f"{WH}/release", {"product": product, "qty": qty})
@@ -148,7 +149,7 @@ def send_prepare(base, tx_id, payload):
         log.info("prepare to %s failed: %s", base, e)
         return {"vote": "ERROR", "reason": str(e)}
 
-
+#завершення покупки
 def finalize_order(oid, decision):
     """Фіксує результат замовлення незалежно від доступності S3.
 
@@ -191,11 +192,12 @@ def deliver(tx_id, decision, wh_ack=0, bank_ack=0):
         except Exception as e:
             log.info("tx %s: %s unreachable for %s (%s), will retry", tx_id, name, decision, e)
 
-
+#реалізація 2pc
 def order_2pc(oid, user, product, qty):
     amount = PRICES[product] * qty
     log.info("tx %s STARTED", oid)
-    with ThreadPoolExecutor(2) as ex:                                               #ФАЗА 1
+    with ThreadPoolExecutor(2) as ex:     
+        #2 запити                                          #ФАЗА 1
         fw = ex.submit(send_prepare, WH, oid, {"product": product, "qty": qty})
         fb = ex.submit(send_prepare, BANK, oid, {"user": user, "amount": amount})
         vw, vb = fw.result(), fb.result()
@@ -206,6 +208,7 @@ def order_2pc(oid, user, product, qty):
     decision = "COMMIT" if vw.get("vote") == "YES" and vb.get("vote") == "YES" else "ABORT"
     run("UPDATE tx_log SET state=%s WHERE tx_id=%s AND state='STARTED'", (decision, oid))  #РІШЕННЯ ЗАПИСАНО
     log.info("tx %s DECISION %s", oid, decision)
+    #оновлення стану
     finalize_order(oid, decision)
     deliver(oid, decision)                                                          # ФАЗА 2 (перша спроба)
 
@@ -217,13 +220,13 @@ def order_2pc(oid, user, product, qty):
         return jsonify(error="insufficient_funds"), 402
     return jsonify(error="service_unavailable"), 503
 
-
+#після запуску Shop у режимі 2PC
 def recover():
     """Після перезапуску: транзакції без рішення (STARTED) -> ABORT. COMMIT-и дотисне finisher."""
     n = run("UPDATE tx_log SET state='ABORT' WHERE state='STARTED'")
     log.info("RECOVERY: %d transactions without decision -> ABORT", n)
 
-
+#фоновий потік
 def finisher():
     receipt_condition = " OR (t.state='COMMIT' AND o.receipt_written=0)" if BUCKET else ""
     sql = ("SELECT t.tx_id,t.state,t.wh_ack,t.bank_ack FROM tx_log t JOIN orders o ON o.order_id=t.tx_id "

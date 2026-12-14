@@ -1,13 +1,14 @@
 #!/bin/bash
 exec > /var/log/user-data.log 2>&1
 set -euo pipefail
+#встановлює Python pip, Git та клієнт MariaDB
 dnf install -y python3-pip git mariadb105
 git clone ${repo_url} /opt/app
 pip3 install -r /opt/app/requirements.txt
 %{ if db_bootstrap_env != "" ~}
 
-# Одноразово (лише на Магазині): окремі користувачі MySQL для shop/warehouse/bank/backup.
-# Склад і Банк ретраять підключення, поки ці користувачі не з'являться.
+#одноразово (лише на Магазині): окремі користувачі MySQL для shop/warehouse/bank/backup;
+#склад і банк ретраять підключення, поки ці користувачі не з'являться
 ( umask 077
   cat > /root/db-bootstrap.env <<'BOOTEOF'
 ${db_bootstrap_env}
@@ -28,6 +29,8 @@ install -m 600 /dev/null /etc/${service}.env
 cat > /etc/${service}.env <<'ENVEOF'
 ${env_lines}
 ENVEOF
+
+#запуск Python-сервісу
 cat > /etc/systemd/system/${service}.service <<'UNITEOF'
 [Unit]
 Description=${service}
@@ -42,5 +45,7 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNITEOF
+
+#перечитує конфігурації systemd
 systemctl daemon-reload
 systemctl enable --now ${service}

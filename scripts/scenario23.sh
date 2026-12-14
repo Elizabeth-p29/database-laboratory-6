@@ -13,7 +13,7 @@ BANK_IP=$(aws ec2 describe-instances \
     --output text)
 
 if [ "$WAREHOUSE_IP" = "None" ] || [ "$BANK_IP" = "None" ]; then
-    echo "ERROR: Warehouse или Bank не найдены!"
+    echo "ERROR: Warehouse або Bank не знайдені."
     exit 1
 fi
 
@@ -86,7 +86,7 @@ for i in $(seq 1 180); do
 done
 
 if [ -z "$TX" ]; then
-    echo "ERROR: PREPARED не удалось поймать. Shop не завершали."
+    echo "ERROR: PREPARED не вдалося піймати. Shop не завершився."
     exit 1
 fi
 

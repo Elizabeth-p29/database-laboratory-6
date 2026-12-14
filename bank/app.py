@@ -12,13 +12,13 @@ DDL = ["CREATE TABLE IF NOT EXISTS balances (user_id VARCHAR(32) PRIMARY KEY, ba
 
 app = Flask(__name__)
 
-
-def take(cur, p):  #АТОМАРНО: баланс перевіряється і зменшується одним UPDATE (рядок блокується до COMMIT)
+#атомарне списання грошей
+def take(cur, p):
     cur.execute("UPDATE balances SET balance=balance-%s WHERE user_id=%s AND balance>=%s",
                 (p["amount"], p["user"], p["amount"]))
     return cur.rowcount == 1, "insufficient_funds"
 
-
+#повертає гроші на рахунок
 def give(cur, p):
     cur.execute("UPDATE balances SET balance=balance+%s WHERE user_id=%s", (p["amount"], p["user"]))
 
@@ -26,7 +26,7 @@ def give(cur, p):
 participant.register(app, DB, take, give)
 
 
-#Рівень 1
+#рівень 1
 @app.post("/debit")
 def debit():
     d = request.get_json()
@@ -39,7 +39,7 @@ def debit():
     finally:
         c.close()
 
-
+#повертає стан
 @app.get("/state")
 def state():
     c = conn(DB)
@@ -52,7 +52,7 @@ def state():
         c.close()
     return jsonify(balances=b, prepared=participant.count_prepared(DB))
 
-
+#очищує транзакції
 @app.post("/reset")
 def reset():
     c = conn(DB)

@@ -1,6 +1,4 @@
-"""Учасник 2PC (спільний для Складу і Банку).
-Стан PREPARED + утриманий ресурс лежать у БД (запис-резерв), а не в пам'яті процесу.
-take(cur, payload) -> (ok, reason): атомарно утримує ресурс; give(cur, payload): повертає його."""
+"""Учасник 2PC (спільний для Складу і Банку)."""
 import json
 import pymysql
 from flask import request, jsonify
@@ -15,6 +13,7 @@ def _vote(yes, reason=None):
     return jsonify(vote="YES") if yes else jsonify(vote="NO", reason=reason or "aborted")
 
 
+#API-ендпоїнти для учасника
 def register(app, db, take, give):
     @app.post("/tx/<tx_id>/prepare")
     def prepare(tx_id):
@@ -24,7 +23,7 @@ def register(app, db, take, give):
             try:
                 with c.cursor() as cur:
                     try:
-                        # Спершу вставляємо рядок транзакції: дублікат tx_id => повторний prepare (ідемпотентність)
+                        # Спершу вставлюю рядок транзакції: дублікат tx_id => повторний prepare (ідемпотентність)
                         cur.execute("INSERT INTO tx(tx_id,state,payload) VALUES(%s,'PREPARED',%s)",
                                     (tx_id, json.dumps(payload)))
                     except pymysql.err.IntegrityError:
@@ -89,7 +88,6 @@ def register(app, db, take, give):
             return (jsonify(state=row["state"]) if row else (jsonify(error="unknown_tx"), 404))
         finally:
             c.close()
-
 
 def count_prepared(db):
     c = conn(db)

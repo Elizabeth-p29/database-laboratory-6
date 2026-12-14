@@ -5,7 +5,7 @@ import time
 import pymysql
 from pymysql.cursors import DictCursor
 
-
+#параметри змінних середовища
 def _params(db):
     return dict(
         host=os.environ["DB_HOST"],
@@ -34,7 +34,7 @@ def init_database(name, statements, retries=120):
     for _ in range(retries):
         connection = None
         try:
-            # Підключаємося одразу до конкретної бази: вона вже створена bootstrap-скриптом.
+            #підключається одразу до конкретної бази: вона вже створена bootstrap-скриптом.
             connection = conn(name)
             with connection.cursor() as cursor:
                 for statement in statements:
