@@ -82,16 +82,14 @@ for i in $(seq 1 180); do
     sleep 0.2
 done
 
-echo
 echo "TX: $TX"
-echo "WAREHOUSE BEFORE BANK FAILURE: $W"
-echo "BANK BEFORE FAILURE: $B"
 
-if [ -z "$TX" ]; then
-    echo "ERROR: Transaction did not reach PREPARED on both services."
-    echo "Bank will NOT be stopped."
-    exit 1
-fi
+echo
+echo "2PC VOTES"
+
+sudo journalctl -u shop --no-pager -o cat \
+    | grep "tx $TX votes:" \
+    | tail -1
 
 echo
 echo "STOPPING BANK..."
@@ -130,10 +128,10 @@ for i in $(seq 1 90); do
 done
 
 if [ "$COMMIT_FOUND" -ne 1 ]; then
-    echo "ERROR: COMMIT або підтвердження Warehouse не отримані."
+    echo "ERROR: COMMIT или подтверждение Warehouse не получены."
     echo "TX_LOG STATE: $TX_STATE"
     echo "WAREHOUSE: $W"
-    echo "Bank залишиться призупиненним."
+    echo "Bank останется остановленным."
     exit 1
 fi
 

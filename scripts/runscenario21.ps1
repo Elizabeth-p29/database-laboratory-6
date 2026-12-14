@@ -1,33 +1,32 @@
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "`nСЦЕНАРІЙ 2.1" -ForegroundColor Cyan
+Write-Host "`nSCENARIO 2.1" -ForegroundColor Cyan
 
-# Перевірка необхідних змінних
+# Check required variables
 if (-not $KEY) {
     $KEY = "$HOME\Downloads\labsuser.pem"
 }
 
 if (-not $SHOP_IP) {
-    throw "SHOP_IP не визначено."
+    throw "SHOP_IP is not defined."
 }
 
-if (-not $SHOP) {
-    $SHOP = "http://$SHOP_IP`:8080"
-}
+# Always build SHOP URL from the current IP
+$SHOP = "http://${SHOP_IP}:8080"
 
 if (-not $env:ADMIN_TOKEN) {
-    throw "ADMIN_TOKEN не визначено. Задайте його перед запуском сценарію."
+    throw "ADMIN_TOKEN is not defined."
 }
 
-# Отримання IP Warehouse і Bank
+# Get Warehouse and Bank private IP addresses
 $WAREHOUSE_IP = aws ec2 describe-instances `
     --filters "Name=tag:Name,Values=lab6-warehouse" "Name=instance-state-name,Values=running" `
     --query "Reservations[0].Instances[0].PrivateIpAddress" `
     --output text
 
-if ($LASTEXITCODE -ne 0) {
-    throw "Не вдалося отримати IP-адресу Warehouse."
+if ($LASTEXITCODE -ne 0 -or !$WAREHOUSE_IP -or $WAREHOUSE_IP -eq "None") {
+    throw "Could not get Warehouse IP."
 }
 
 $BANK_IP = aws ec2 describe-instances `
@@ -35,107 +34,158 @@ $BANK_IP = aws ec2 describe-instances `
     --query "Reservations[0].Instances[0].PrivateIpAddress" `
     --output text
 
-if ($LASTEXITCODE -ne 0 -or !$WAREHOUSE_IP -or !$BANK_IP) {
-    throw "Не вдалося отримати IP-адресу Warehouse або Bank."
+if ($LASTEXITCODE -ne 0 -or !$BANK_IP -or $BANK_IP -eq "None") {
+    throw "Could not get Bank IP."
 }
 
 Write-Host "Warehouse: $WAREHOUSE_IP"
 Write-Host "Bank: $BANK_IP"
 
-# Перевірка і встановлення режиму 2PC
-Write-Host "`n1. Встановлення режиму 2PC..."
+# Set 2PC mode
+Write-Host "`n1. SETTING 2PC MODE..."
 
 ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" `
     "sudo sed -i 's/^MODE=.*/MODE=2pc/' /etc/shop.env && sudo systemctl restart shop && sudo grep '^MODE=' /etc/shop.env && sudo systemctl is-active shop"
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Не вдалося налаштувати Shop."
+    throw "Could not configure Shop."
 }
 
-# Скидання початкового стану
-Write-Host "`n2. Скидання початкового стану..."
+# Reset initial state using Base64
+Write-Host "`n2. RESETTING INITIAL STATE..."
+
+$resetScript = @'
+set -a
+source /etc/shop.env
+set +a
+
+curl -sS -w '\nHTTP_STATUS:%{http_code}\n' \
+-X POST \
+-H "X-Admin-Token: ${ADMIN_TOKEN}" \
+http://127.0.0.1:8080/admin/reset
+'@
+
+$resetScript = $resetScript -replace "`r`n", "`n"
+$bytes = [System.Text.Encoding]::UTF8.GetBytes($resetScript)
+$encoded = [Convert]::ToBase64String($bytes)
 
 $reset = ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" `
-    "sudo bash -c 'set -a; source /etc/shop.env; set +a; curl -sS -w ""\nHTTP_STATUS:%{http_code}"" -X POST -H ""X-Admin-Token: `$ADMIN_TOKEN"" http://localhost:8080/admin/reset'"
+    "printf '%s' '$encoded' | base64 -d | sudo bash"
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Не вдалося виконати команду скидання стану."
+    throw "Could not reset initial state."
 }
 
 $reset | Write-Host
 
 if (($reset -join "`n") -notmatch "HTTP_STATUS:200") {
-    throw "Не вдалося скинути стан системи. Зупинка сценарію."
+    throw "Initial state reset failed."
 }
 
-# Перевірка початкового стану
-Write-Host "`n3. Початковий стан системи..."
+# Check initial state
+Write-Host "`n3. INITIAL SYSTEM STATE..."
 
 curl.exe -sS "$SHOP/state" -H "X-Admin-Token: $env:ADMIN_TOKEN"
-
-# Перша покупка
-Write-Host "`n4. ПЕРША ПОКУПКА..."
-
-curl.exe -i -X POST "$SHOP/orders" `
-    -H "Content-Type: application/json" `
-    -d '{"user":"u1","product":"p1","qty":1}'
-
-# Друга покупка
-Write-Host "`n5. ДРУГА ПОКУПКА..."
-
-curl.exe -i -X POST "$SHOP/orders" `
-    -H "Content-Type: application/json" `
-    -d '{"user":"u1","product":"p1","qty":1}'
-
-# Перевірка стану
-Write-Host "`n6. ПІДСУМКОВИЙ СТАН SHOP..."
-
-curl.exe -sS "$SHOP/state" -H "X-Admin-Token: $env:ADMIN_TOKEN"
-
-# Отримання ID транзакцій
-Write-Host "`n7. ОТРИМАННЯ ID ТРАНЗАКЦІЙ..."
-
-$journal = ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" `
-    'sudo journalctl -u shop --since "10 minutes ago" --no-pager -o cat'
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Не вдалося прочитати журнал Shop."
+    throw "Could not read initial Shop state."
 }
 
-# Беремо UUID тільки з рядків STARTED
+# Prepare JSON body once
+$orderBody = '{"user":"u1","product":"p1","qty":1}'
+
+# First purchase
+Write-Host "`n4. FIRST PURCHASE..."
+
+$order1 = $orderBody | curl.exe -sS -i -X POST "$SHOP/orders" `
+    -H "Content-Type: application/json" `
+    --data-binary "@-"
+
+if ($LASTEXITCODE -ne 0) {
+    throw "First purchase request failed."
+}
+
+$order1Text = $order1 -join "`n"
+$order1Text | Write-Host
+
+if ($order1Text -notmatch '(?m)^HTTP/\d(?:\.\d)? 201\b') {
+    throw "First purchase did not return HTTP 201."
+}
+
+# Second purchase
+Write-Host "`n5. SECOND PURCHASE..."
+
+$order2 = $orderBody | curl.exe -sS -i -X POST "$SHOP/orders" `
+    -H "Content-Type: application/json" `
+    --data-binary "@-"
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Second purchase request failed."
+}
+
+$order2Text = $order2 -join "`n"
+$order2Text | Write-Host
+
+if ($order2Text -notmatch '(?m)^HTTP/\d(?:\.\d)? 402\b') {
+    throw "Second purchase did not return the expected HTTP 402."
+}
+
+# Check final state
+Write-Host "`n6. FINAL SHOP STATE..."
+
+curl.exe -sS "$SHOP/state" -H "X-Admin-Token: $env:ADMIN_TOKEN"
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not read final Shop state."
+}
+
+# Get transaction IDs from Shop journal
+Write-Host "`n7. GETTING TRANSACTION IDS..."
+
+$journal = ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" `
+    "sudo journalctl -u shop --since=-10min --no-pager -o cat"
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not read Shop journal."
+}
+
+# Extract UUIDs only from STARTED lines
 $startedLines = @($journal | Where-Object { $_ -match "STARTED" })
 
-$matches = [regex]::Matches(
+$uuidMatches = [regex]::Matches(
     ($startedLines -join "`n"),
     '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 )
 
 $TX_IDS = @(
-    $matches | ForEach-Object { $_.Value } | Select-Object -Unique | Select-Object -Last 2
+    $uuidMatches |
+    ForEach-Object { $_.Value } |
+    Select-Object -Unique |
+    Select-Object -Last 2
 )
 
 if ($TX_IDS.Count -ne 2) {
-    throw "Очікувалося 2 ID транзакцій, отримано $($TX_IDS.Count). Перевірте журнал Shop."
+    throw "Expected 2 transaction IDs, got $($TX_IDS.Count). Check Shop journal."
 }
 
 $TX1 = $TX_IDS[0]
 $TX2 = $TX_IDS[1]
 
-Write-Host "ПЕРША ТРАНЗАКЦІЯ: $TX1"
-Write-Host "ДРУГА ТРАНЗАКЦІЯ: $TX2"
+Write-Host "FIRST TRANSACTION: $TX1"
+Write-Host "SECOND TRANSACTION: $TX2"
 
-# Вивід журналу
-Write-Host "`n8. ЖУРНАЛ SHOP..."
+# Display Shop journal
+Write-Host "`n8. SHOP JOURNAL..."
 
 ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" `
-    'sudo journalctl -u shop --since "10 minutes ago" --no-pager -o short-iso'
+    "sudo journalctl -u shop --since=-10min --no-pager -o short-iso"
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Не вдалося відобразити журнал Shop."
+    throw "Could not display Shop journal."
 }
 
-# Перевірка транзакцій з Shop через SSH
-Write-Host "`n9. ПЕРЕВІРКА ТРАНЗАКЦІЙ З ПОВТОРНИМИ СПРОБАМИ..."
+# Check transactions on Warehouse and Bank
+Write-Host "`n9. CHECKING TRANSACTIONS WITH RETRIES..."
 
 $remoteChecks = @"
 for tx in '$TX1' '$TX2'; do
@@ -154,7 +204,7 @@ for tx in '$TX1' '$TX2'; do
         success=0
 
         while [ `$attempt -le 3 ]; do
-            echo "Спроба `$attempt із 3..."
+            echo "Attempt `$attempt of 3..."
 
             if curl -fsS --connect-timeout 5 --max-time 10 "`$url"; then
                 success=1
@@ -162,7 +212,7 @@ for tx in '$TX1' '$TX2'; do
             fi
 
             if [ `$attempt -lt 3 ]; then
-                echo "Не вдалося підключитися. Повторна спроба через 2 секунди..."
+                echo "Connection failed. Retrying in 2 seconds..."
                 sleep 2
             fi
 
@@ -170,7 +220,7 @@ for tx in '$TX1' '$TX2'; do
         done
 
         if [ "`$success" -ne 1 ]; then
-            echo "ПОМИЛКА: не вдалося перевірити транзакцію `$tx у `$service після 3 спроб."
+            echo "ERROR: Could not check transaction `$tx on `$service after 3 attempts."
             exit 1
         fi
 
@@ -178,16 +228,21 @@ for tx in '$TX1' '$TX2'; do
 done
 
 echo
-echo "УСІ ПЕРЕВІРКИ ТРАНЗАКЦІЙ ЗАВЕРШЕНО"
+echo "ALL TRANSACTION CHECKS COMPLETED"
 "@
 
 $remoteChecks = $remoteChecks -replace "`r`n", "`n"
 $remoteChecks = $remoteChecks -replace "`r", "`n"
+$remoteChecks = $remoteChecks.TrimStart([char]0xFEFF)
 
-$remoteChecks | ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" "bash -s"
+$bytes = [System.Text.Encoding]::UTF8.GetBytes($remoteChecks)
+$encodedChecks = [Convert]::ToBase64String($bytes)
+
+ssh -i $KEY -o IdentitiesOnly=yes "ec2-user@$SHOP_IP" `
+    "set -o pipefail; printf '%s' '$encodedChecks' | base64 -d | bash"
 
 if ($LASTEXITCODE -ne 0) {
-    throw "Перевірка транзакцій завершилася помилкою після повторних спроб."
+    throw "Transaction verification failed."
 }
 
-Write-Host "`nСЦЕНАРІЙ 2.1 УСПІШНО ЗАВЕРШЕНО!" -ForegroundColor Green
+Write-Host "`nSCENARIO 2.1 COMPLETED SUCCESSFULLY!" -ForegroundColor Green
