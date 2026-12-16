@@ -234,6 +234,11 @@ echo "SHOP STATUS:"
 sudo systemctl is-active shop
 
 echo
+echo "GET /state"
+
+sudo bash -c 'set -a; source /etc/shop.env; set +a; curl -i -sS -H "X-Admin-Token: $ADMIN_TOKEN" http://localhost:8080/state'
+
+echo
 echo "BUYER RESPONSE:"
 
 wait "$CURL_PID" || true

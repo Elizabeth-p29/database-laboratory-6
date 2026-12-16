@@ -171,6 +171,11 @@ echo "FINAL BANK STATE:"
 curl -sS "http://$BANK_IP:8082/tx/$TX"
 
 echo
+echo "GET /state"
+
+sudo bash -c 'set -a; source /etc/shop.env; set +a; curl -i -sS -H "X-Admin-Token: $ADMIN_TOKEN" http://localhost:8080/state'
+
+echo
 echo "SHOP STATUS:"
 sudo systemctl is-active shop
 

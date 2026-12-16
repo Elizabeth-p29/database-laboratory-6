@@ -18,7 +18,7 @@ variable "repo_url" { type = string }   #публічний git-репозито
 
 variable "key_name" { default = "vockey" }
 variable "mode" {
-  default = "2pc" #"simple" = рівень 1 (потрібен для сценарію 1.2 з NAIVE=1 на Складі)
+  default = "2pc" #"simple" = рівень 1
   validation {
     condition     = contains(["simple", "2pc"], var.mode)
     error_message = "mode має бути \"simple\" або \"2pc\"."

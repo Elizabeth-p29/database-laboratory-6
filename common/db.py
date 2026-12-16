@@ -5,7 +5,7 @@ import time
 import pymysql
 from pymysql.cursors import DictCursor
 
-#параметри змінних середовища
+#параметри змінних середовища для п
 def _params(db):
     return dict(
         host=os.environ["DB_HOST"],

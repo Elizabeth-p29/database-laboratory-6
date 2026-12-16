@@ -72,7 +72,6 @@ def ensure_schema_compatibility():
         if not getattr(e, "args", None) or e.args[0] != 1060:
             raise
 
-#захист адмінських маршрутів
 def admin_required(f):
     """Захист адміністративних маршрутів заголовком X-Admin-Token (порівняння за сталий час)."""
     @functools.wraps(f)
